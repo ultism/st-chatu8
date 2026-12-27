@@ -597,6 +597,25 @@ export function initCgPlannerModule(bridge) {
         return map;
     }
 
+    function extractUrlSlugAliases(picUrl) {
+        const aliases = [];
+        if (!picUrl || typeof picUrl !== "string") return aliases;
+        const m = picUrl.match(/\/char\/([^/?#]+)\//i) || picUrl.match(/\/([^/_?#]+)(?:_\d+)?\/normal\./i);
+        if (m && m[1]) {
+            const rawSlug = m[1].toLowerCase();
+            aliases.push(rawSlug);
+            const stripped = rawSlug.replace(/_\d+$/, "");
+            if (stripped && stripped !== rawSlug) aliases.push(stripped);
+            const parts = stripped.split(/[-_]/).filter(Boolean);
+            if (parts.length > 1) {
+                for (const p of parts) {
+                    if (p.length >= 3) aliases.push(p);
+                }
+            }
+        }
+        return aliases;
+    }
+
     async function buildEffectiveRefMap() {
         const cfg = ensureSettings();
         const root = getRootSettings();
@@ -621,17 +640,39 @@ export function initCgPlannerModule(bridge) {
             }
         }
 
-        return { map: merged, includeBanana: Boolean(cfg.includeBananaPresets), bananaPresets: root.bananaCharacterPresets || {} };
+        const slugToName = new Map();
+        for (const [charName, picUrl] of Object.entries(merged)) {
+            for (const slug of extractUrlSlugAliases(picUrl)) {
+                if (!slugToName.has(slug)) slugToName.set(slug, charName);
+            }
+        }
+
+        return {
+            map: merged,
+            slugToName,
+            includeBanana: Boolean(cfg.includeBananaPresets),
+            bananaPresets: root.bananaCharacterPresets || {},
+        };
     }
 
     async function resolveRefsForCharacters(requestedChars = [], hintText = "") {
         const cfg = ensureSettings();
         const maxRefs = Math.max(1, Math.min(16, Number(cfg.maxRefsPerCg) || 8));
-        const { map, includeBanana, bananaPresets } = await buildEffectiveRefMap();
+        const { map, slugToName, includeBanana, bananaPresets } = await buildEffectiveRefMap();
 
         const normalizedIndex = new Map();
         for (const [charName, picUrl] of Object.entries(map)) {
-            normalizedIndex.set(normalizeNameKey(charName), { name: charName, value: picUrl, source: "card_map" });
+            const entry = { name: charName, value: picUrl, source: "card_map" };
+            const normName = normalizeNameKey(charName);
+            if (normName && !normalizedIndex.has(normName)) {
+                normalizedIndex.set(normName, entry);
+            }
+            for (const slug of extractUrlSlugAliases(picUrl)) {
+                const normSlug = normalizeNameKey(slug);
+                if (normSlug && !normalizedIndex.has(normSlug)) {
+                    normalizedIndex.set(normSlug, entry);
+                }
+            }
         }
 
         const results = [];
@@ -1319,18 +1360,29 @@ export function initCgPlannerModule(bridge) {
             }
 
             // Step 2: Build available ref character roster
-            const { map: refMap } = await buildEffectiveRefMap();
+            const { map: refMap, slugToName } = await buildEffectiveRefMap();
             const availableNames = Object.keys(refMap);
             const maxCount = Math.max(1, Number(cfg.maxCount) || 3);
             const systemPrompt = (cfg.systemPrompt || "").trim() || DEFAULT_PLANNER_SYSTEM_PROMPT;
 
+            const formatCharWithSlug = (name) => {
+                const slugs = extractUrlSlugAliases(refMap[name]);
+                const shortSlug = slugs.length > 1 ? slugs[1] : slugs[0];
+                return shortSlug ? `${name}(${shortSlug})` : name;
+            };
+
             const rosterPreview =
                 availableNames.length > 0
-                    ? availableNames.slice(0, 220).join("、")
+                    ? availableNames.slice(0, 220).map(formatCharWithSlug).join("、")
                     : "（暂无预置参考角色表，可直接填写剧情角色原名）";
 
+            const resolvedHintChars = story.hints.characters.map((h) => {
+                const canonical = slugToName.get(String(h || "").toLowerCase());
+                return canonical ? `${canonical}(${h})` : h;
+            });
+
             const hintBlock = [
-                story.hints.characters.length ? `本段立绘出现角色：${story.hints.characters.join("、")}` : "",
+                resolvedHintChars.length ? `本段立绘出现角色：${resolvedHintChars.join("、")}` : "",
                 story.hints.expressions.length ? `表情提示：${story.hints.expressions.join("、")}` : "",
                 story.hints.locations.length ? `场景地点：${story.hints.locations.join("、")}` : "",
             ]
