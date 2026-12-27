@@ -34,10 +34,12 @@ const DEFAULT_CG_SETTINGS = {
     plannerReasoningEffort: "none", // "none" (omit) | "low" | "medium" | "high"
     systemPrompt: "",
     // Image generation overrides (defaults to Banana / Grok settings when blank)
+    useLocalProxy: true,
+    useStKeyForImage: true,
     useCustomImageConfig: false,
     imageApiUrl: "",
     imageApiKey: "",
-    imageModel: "",
+    imageModel: "gpustack/qwen-image-2.1-turbo-tianshu25",
     imageSize: "",
     editsMultiFormat: "image_bracket", // "image_bracket" (image[]) | "image_repeat" (image) | "json_array"
     editsCorsFallbackToJson: true,
@@ -525,6 +527,30 @@ export function initCgPlannerModule(bridge) {
     let activeFloorMesId = -1;
     let activeFloorSwipeId = 0;
     const objectUrlCache = new Map(); // imageId -> { dataUrl, refs }
+    const proxyState = { checked: false, available: false, hasCustomKey: false };
+
+    async function probeLocalProxy(force = false) {
+        if (proxyState.checked && !force) return proxyState;
+        try {
+            const ctx = getContext();
+            const resp = await fetch("/api/plugins/st-chatu8-cg-proxy/health", {
+                method: "GET",
+                headers: ctx.getRequestHeaders ? ctx.getRequestHeaders() : {},
+                cache: "no-cache",
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                proxyState.checked = true;
+                proxyState.available = Boolean(data?.ok);
+                proxyState.hasCustomKey = Boolean(data?.hasCustomKey);
+                return proxyState;
+            }
+        } catch (_) {}
+        proxyState.checked = true;
+        proxyState.available = false;
+        proxyState.hasCustomKey = false;
+        return proxyState;
+    }
 
     function ensureSettings() {
         const ctx = getContext();
@@ -1019,6 +1045,8 @@ export function initCgPlannerModule(bridge) {
             multiFormat: cfg.editsMultiFormat || "image_bracket",
             corsFallbackToJson: cfg.editsCorsFallbackToJson !== false,
             allowGenerationsFallback: cfg.allowGenerationsFallback !== false,
+            useLocalProxy: cfg.useLocalProxy !== false,
+            useStKeyForImage: cfg.useStKeyForImage !== false,
             fixedPromptPrefix: (cfg.fixedPromptPrefix || "").trim(),
             fixedPromptPostfix: (cfg.fixedPromptPostfix || "").trim(),
         };
@@ -1026,11 +1054,16 @@ export function initCgPlannerModule(bridge) {
 
     async function generateSingleCgImage({ cgItem, refs, sizeOverride, signal }) {
         const imgCfg = resolveImageBackendConfig();
-        if (!imgCfg.apiUrl) {
+        const ctx = getContext();
+        if (!imgCfg.apiUrl && !ctx.chatCompletionSettings?.custom_url) {
             throw new Error("生图 API 地址未配置，请在「Banana /grok」或「CG 规划」页填写 API 地址（如 http://10.126.126.3:3425/v1）");
         }
-        if (!imgCfg.apiKey || imgCfg.apiKey === "123456") {
-            throw new Error("生图 API Key 未配置（仍为默认占位），请在「CG 规划」或「Banana /grok」页填写有效 API Key");
+        const proxy = imgCfg.useLocalProxy ? await probeLocalProxy() : { available: false, hasCustomKey: false };
+        const canUseProxy = Boolean(proxy.available);
+        const hasManualKey = Boolean(imgCfg.apiKey && imgCfg.apiKey !== "123456" && imgCfg.apiKey !== "000000");
+        const hasServerKey = canUseProxy && Boolean(proxy.hasCustomKey) && imgCfg.useStKeyForImage;
+        if (!hasManualKey && !hasServerKey) {
+            throw new Error("生图 API Key 未配置，请在「CG 规划」或「Banana /grok」页填写有效 API Key，或开启本地代理复用酒馆 Key");
         }
         const model = imgCfg.model || "gpustack/qwen-image-2.1-turbo-tianshu25";
         const size = (sizeOverride || cgItem.size || imgCfg.size || "1024x1024").trim();
@@ -1042,6 +1075,33 @@ export function initCgPlannerModule(bridge) {
         const useEdits = refValues.length > 0 && imgCfg.grokRefImageParam !== "disabled";
 
         if (useEdits) {
+            if (canUseProxy) {
+                const proxyUrl = "/api/plugins/st-chatu8-cg-proxy/edits";
+                log(`Calling local CG proxy /edits (${model}, ${refValues.length} refs, ${size}, format=${imgCfg.multiFormat})`);
+                const resp = await fetch(proxyUrl, {
+                    method: "POST",
+                    headers: ctx.getRequestHeaders(),
+                    body: JSON.stringify({
+                        apiUrl: imgCfg.apiUrl || ctx.chatCompletionSettings?.custom_url || "",
+                        apiKey: hasManualKey ? imgCfg.apiKey : "",
+                        useStCustomKey: Boolean(imgCfg.useStKeyForImage),
+                        model,
+                        prompt: finalPrompt,
+                        images: refValues,
+                        size,
+                        multiFormat: imgCfg.multiFormat,
+                        responseFormat: imgCfg.grokResponseFormat,
+                        customEndpoint: imgCfg.grokEditsEndpoint,
+                    }),
+                    signal,
+                });
+                if (!resp.ok) {
+                    const errText = await resp.text().catch(() => "");
+                    throw new Error(`本地代理 Edits 失败 (HTTP ${resp.status}): ${errText.slice(0, 400)}`);
+                }
+                return await extractImageFromApiResponse(await resp.json());
+            }
+
             const editsUrl = resolveEditsUrl(imgCfg.apiUrl, imgCfg.grokEditsEndpoint);
             return await sendMultiRefEditsRequest({
                 editsUrl,
@@ -1059,6 +1119,31 @@ export function initCgPlannerModule(bridge) {
 
         if (!imgCfg.allowGenerationsFallback) {
             throw new Error(`CG「${cgItem.title}」没有匹配到任何参考图，且已关闭纯文生图回退`);
+        }
+
+        if (canUseProxy) {
+            const proxyUrl = "/api/plugins/st-chatu8-cg-proxy/generations";
+            log(`Calling local CG proxy /generations (${model}, ${size}) for "${cgItem.title}"`);
+            const resp = await fetch(proxyUrl, {
+                method: "POST",
+                headers: ctx.getRequestHeaders(),
+                body: JSON.stringify({
+                    apiUrl: imgCfg.apiUrl || ctx.chatCompletionSettings?.custom_url || "",
+                    apiKey: hasManualKey ? imgCfg.apiKey : "",
+                    useStCustomKey: Boolean(imgCfg.useStKeyForImage),
+                    model,
+                    prompt: finalPrompt,
+                    size,
+                    responseFormat: imgCfg.grokResponseFormat,
+                    customEndpoint: imgCfg.grokGenerationsEndpoint,
+                }),
+                signal,
+            });
+            if (!resp.ok) {
+                const errText = await resp.text().catch(() => "");
+                throw new Error(`本地代理文生图失败 (HTTP ${resp.status}): ${errText.slice(0, 400)}`);
+            }
+            return await extractImageFromApiResponse(await resp.json());
         }
 
         const genUrl = resolveGenerationsUrl(imgCfg.apiUrl, imgCfg.grokGenerationsEndpoint);
@@ -2056,8 +2141,10 @@ export function initCgPlannerModule(bridge) {
         setVal("cg-system-prompt", cfg.systemPrompt || DEFAULT_PLANNER_SYSTEM_PROMPT);
 
         // Sync image config fields
+        setVal("cg-use-local-proxy", cfg.useLocalProxy);
+        setVal("cg-use-st-key-for-image", cfg.useStKeyForImage);
         setVal("cg-use-custom-image", cfg.useCustomImageConfig);
-        setVal("cg-image-api-url", cfg.imageApiUrl || banana.apiUrl || "");
+        setVal("cg-image-api-url", cfg.imageApiUrl || banana.apiUrl || getContext().chatCompletionSettings?.custom_url || "");
         setVal("cg-image-api-key", cfg.imageApiKey || banana.apiKey || "");
         setVal("cg-image-model", cfg.imageModel || banana.editModel || banana.model || "gpustack/qwen-image-2.1-turbo-tianshu25");
         setVal("cg-image-size", cfg.imageSize || banana.imageSize || "1024x1024");
@@ -2102,9 +2189,11 @@ export function initCgPlannerModule(bridge) {
 
         const useCustomImg = Boolean(tab.querySelector("#cg-use-custom-image")?.checked);
         const sharedHint = tab.querySelector("#cg-shared-banana-hint");
-        const customImgBox = tab.querySelector("#cg-image-config-fields");
-        if (sharedHint) sharedHint.style.display = useCustomImg ? "none" : "block";
-        if (customImgBox) customImgBox.style.display = useCustomImg ? "block" : "none";
+        if (sharedHint) {
+            sharedHint.textContent = useCustomImg
+                ? "当前使用 CG 规划独立生图 API 配置（不修改 Banana /grok 设置）。"
+                : "当前与「Banana /grok」共用生图 API 配置。";
+        }
     }
 
     async function refreshRefStats() {
@@ -2116,6 +2205,17 @@ export function initCgPlannerModule(bridge) {
         if (statusEl) {
             const charInfo = getCurrentCharacterInfo();
             statusEl.innerHTML = `当前可用角色立绘映射：<strong>${count}</strong> 位（当前角色卡：<code>${escapeHtml(charInfo.name || "未选择")}</code>）`;
+        }
+        const proxyBadge = tab.querySelector("#cg-proxy-status");
+        if (proxyBadge) {
+            const st = await probeLocalProxy(true);
+            if (st.available) {
+                proxyBadge.style.color = "#34d399";
+                proxyBadge.innerHTML = `<i class="fa-solid fa-circle-check"></i> 本地 CG 代理已连接（免 CORS${st.hasCustomKey ? "，已检测到 ST 当前 Custom Key 可直接复用" : ""}）`;
+            } else {
+                proxyBadge.style.color = "#fbbf24";
+                proxyBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> 未检测到本地 CG 代理（将使用浏览器直连；如遇 CORS 请开启 config.yaml 的 enableServerPlugins 并重启酒馆）`;
+            }
         }
     }
 
@@ -2155,6 +2255,8 @@ export function initCgPlannerModule(bridge) {
             cfg.plannerReasoningEffort = getStr("cg-planner-reasoning") || "none";
             cfg.systemPrompt = tab.querySelector("#cg-system-prompt")?.value || "";
 
+            cfg.useLocalProxy = getBool("cg-use-local-proxy");
+            cfg.useStKeyForImage = getBool("cg-use-st-key-for-image");
             cfg.useCustomImageConfig = getBool("cg-use-custom-image");
             if (cfg.useCustomImageConfig) {
                 cfg.imageApiUrl = getStr("cg-image-api-url");
@@ -2249,9 +2351,24 @@ export function initCgPlannerModule(bridge) {
             let added = 0;
             for (const u of urls) {
                 try {
-                    const resp = await fetch(u);
-                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                    const extracted = parseRefMapFromScriptText(await resp.text());
+                    let scriptText = "";
+                    try {
+                        const resp = await fetch(u);
+                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                        scriptText = await resp.text();
+                    } catch (directErr) {
+                        const proxy = await probeLocalProxy();
+                        if (!proxy.available) throw directErr;
+                        const pResp = await fetch("/api/plugins/st-chatu8-cg-proxy/fetch-ref", {
+                            method: "POST",
+                            headers: getContext().getRequestHeaders(),
+                            body: JSON.stringify({ url: u }),
+                        });
+                        const pData = await pResp.json();
+                        if (!pResp.ok || !pData?.text) throw new Error(pData?.error?.message || `HTTP ${pResp.status}`);
+                        scriptText = pData.text;
+                    }
+                    const extracted = parseRefMapFromScriptText(scriptText);
                     cfg.customRefMap = { ...(cfg.customRefMap || {}), ...extracted };
                     added += Object.keys(extracted).length;
                 } catch (err) {
@@ -2429,6 +2546,7 @@ export function initCgPlannerModule(bridge) {
     gallery.init();
     bindCgSettingsUI();
     initEventListeners();
+    probeLocalProxy(true);
 
     // Expose lightweight debug/control hook on window for manual testing or future card integration
     window.stChatu8Cg = {

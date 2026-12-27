@@ -128,6 +128,23 @@
     <!-- 3. 生图 Edit 接口配置 -->
     <div class="st-chatu8-settings-section">
         <h3>Edit 多参考图生图接口</h3>
+        <div id="cg-proxy-status" style="font-size:12px; margin-bottom:8px; padding:6px 8px; background:rgba(0,0,0,0.22); border-radius:6px;">
+            <i class="fa-solid fa-spinner fa-spin"></i> 正在检测本地 CG 代理插件...
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-use-local-proxy">优先通过本地 ST 代理发图（彻底免 CORS，推荐开启）</label>
+            <label class="st-chatu8-toggle" for="cg-use-local-proxy">
+                <input id="cg-use-local-proxy" type="checkbox" checked />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-use-st-key-for-image">自动复用 ST 当前 Custom API Key（免手动填 Key）</label>
+            <label class="st-chatu8-toggle" for="cg-use-st-key-for-image">
+                <input id="cg-use-st-key-for-image" type="checkbox" checked />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
         <div class="st-chatu8-field">
             <label for="cg-use-custom-image">使用独立生图 API（关闭时与「Banana /grok」页共用配置）</label>
             <label class="st-chatu8-toggle" for="cg-use-custom-image">
@@ -149,16 +166,14 @@
             <label for="cg-image-api-key">生图 API Key</label>
             <input type="password" id="cg-image-api-key" class="st-chatu8-text-input" placeholder="填写网关 API Key" />
         </div>
-        <div id="cg-image-config-fields">
-            <div class="st-chatu8-grid-2">
-                <div class="st-chatu8-field">
-                    <label for="cg-image-model">图像 / Edit 模型</label>
-                    <input type="text" id="cg-image-model" class="st-chatu8-text-input" placeholder="gpustack/qwen-image-2.1-turbo-tianshu25" />
-                </div>
-                <div class="st-chatu8-field">
-                    <label for="cg-image-size">默认尺寸</label>
-                    <input type="text" id="cg-image-size" class="st-chatu8-text-input" placeholder="1024x1024" />
-                </div>
+        <div id="cg-image-config-fields" class="st-chatu8-grid-2">
+            <div class="st-chatu8-field">
+                <label for="cg-image-model">图像 / Edit 模型</label>
+                <input type="text" id="cg-image-model" class="st-chatu8-text-input" placeholder="gpustack/qwen-image-2.1-turbo-tianshu25" />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-image-size">默认尺寸</label>
+                <input type="text" id="cg-image-size" class="st-chatu8-text-input" placeholder="1024x1024" />
             </div>
         </div>
         <div class="st-chatu8-field">
