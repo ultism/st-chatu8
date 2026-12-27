@@ -3105,6 +3105,7 @@ var init_config = __esm({
         grokGenerationsEndpoint: "",
         grokEditsEndpoint: "",
         grokEditsFormat: "form_data",
+        grokEditsMultiImage: "image_bracket",
         grokResponseFormat: "none",
         conversationPresetId: "\u9ED8\u8BA4",
         editPresetId: "\u9ED8\u8BA4",
@@ -52857,19 +52858,19 @@ async function generateBananaImage({ prompt: prompt2, width, height, change, ret
     const grokEditsEndpoint = bananaSettings.grokEditsEndpoint || "";
     const grokEditsFormat = bananaSettings.grokEditsFormat || "form_data";
     const grokResponseFormat = bananaSettings.grokResponseFormat || "none";
+    const grokEditsMultiImage = bananaSettings.grokEditsMultiImage || "image_bracket";
     let grokRequestUrl;
     let grokRequestHeaders;
     let grokRequestBody;
     if (hasRefImages) {
       addLog(`[Banana] \u68C0\u6D4B\u5230\u53C2\u8003\u56FE (\u5171 ${refImages.length} \u5F20)\uFF0C\u8C03\u7528\u72EC\u7ACB\u56FE\u751F\u56FE/\u4FEE\u56FE\u63A5\u53E3 (POST /v1/images/edits)`);
       grokRequestUrl = resolveGrokEditsUrl(apiUrl, grokEditsEndpoint || bananaSettings.grokCustomEndpoint);
-      const primaryRefImage = refImages[0];
-      if (grokEditsFormat === "json") {
+      const sendJsonMultiRef = async (reasonNote = "") => {
         grokRequestHeaders = getDirectHeaders("application/json", `Bearer ${apiKey}`);
         const editsPayload = {
           model: effectiveModel,
           prompt: grokFinalPrompt,
-          image: primaryRefImage,
+          image: refImages.length === 1 ? refImages[0] : refImages,
           n: 1,
           size: imageSize
         };
@@ -52877,24 +52878,44 @@ async function generateBananaImage({ prompt: prompt2, width, height, change, ret
           editsPayload.response_format = grokResponseFormat;
         }
         grokRequestBody = JSON.stringify(editsPayload);
-        addLog(`[Banana] Edits \u63A5\u53E3\u53D1\u9001\u8BF7\u6C42\u5230: ${grokRequestUrl} (JSON \u6A21\u5F0F, response_format: ${grokResponseFormat})`);
+        addLog(`[Banana] Edits 接口发送请求到: ${grokRequestUrl} (JSON 多图数组模式, ${refImages.length} 张, response_format: ${grokResponseFormat}${reasonNote ? ", " + reasonNote : ""})`);
+      };
+      if (grokEditsFormat === "json") {
+        await sendJsonMultiRef();
       } else {
-        const formData = new FormData();
-        const imageBlob = await dataUrlToBlob(primaryRefImage);
-        if (!imageBlob) {
-          throw new Error("\u53C2\u8003\u56FE\u6570\u636E\u65E0\u6548\uFF0C\u65E0\u6CD5\u8F6C\u6362\u4E3A\u4E8C\u8FDB\u5236\u56FE\u7247\u6587\u4EF6");
+        try {
+          const formData = new FormData();
+          const fieldName = grokEditsMultiImage === "image_repeat" ? "image" : "image[]";
+          for (let i = 0; i < refImages.length; i++) {
+            const refItem = refImages[i];
+            let imageBlob = null;
+            if (typeof refItem === "string" && refItem.startsWith("data:")) {
+              imageBlob = await dataUrlToBlob(refItem);
+            } else if (typeof refItem === "string" && /^https?:\/\//i.test(refItem)) {
+              const refResp = await fetch(refItem);
+              if (!refResp.ok) throw new Error(`HTTP ${refResp.status}`);
+              imageBlob = await refResp.blob();
+            }
+            if (!imageBlob) {
+              throw new Error(`参考图 #${i + 1} 数据无效或受 CORS 限制`);
+            }
+            const ext = (imageBlob.type || "image/png").split("/")[1]?.replace("jpeg", "jpg") || "png";
+            formData.append(fieldName, imageBlob, `ref_${i + 1}.${ext}`);
+          }
+          formData.append("prompt", grokFinalPrompt);
+          formData.append("model", effectiveModel);
+          formData.append("n", "1");
+          formData.append("size", imageSize);
+          if (grokResponseFormat && grokResponseFormat !== "none") {
+            formData.append("response_format", grokResponseFormat);
+          }
+          grokRequestHeaders = getDirectHeaders(null, `Bearer ${apiKey}`);
+          grokRequestBody = formData;
+          addLog(`[Banana] Edits 接口发送请求到: ${grokRequestUrl} (multipart ${fieldName}, ${refImages.length} 张, response_format: ${grokResponseFormat})`);
+        } catch (multiErr) {
+          addLog(`[Banana] multipart 上传参考图失败 (${multiErr.message})，自动回退 JSON image 数组模式`);
+          await sendJsonMultiRef("multipart CORS/转换自动回退");
         }
-        formData.append("image", imageBlob, "image.png");
-        formData.append("prompt", grokFinalPrompt);
-        formData.append("model", effectiveModel);
-        formData.append("n", "1");
-        formData.append("size", imageSize);
-        if (grokResponseFormat && grokResponseFormat !== "none") {
-          formData.append("response_format", grokResponseFormat);
-        }
-        grokRequestHeaders = getDirectHeaders(null, `Bearer ${apiKey}`);
-        grokRequestBody = formData;
-        addLog(`[Banana] Edits \u63A5\u53E3\u53D1\u9001\u8BF7\u6C42\u5230: ${grokRequestUrl} (\u6807\u51C6 multipart/form-data \u6587\u4EF6\u4E0A\u4F20\u6A21\u5F0F, response_format: ${grokResponseFormat})`);
       }
     } else {
       addLog("[Banana] \u65E0\u53C2\u8003\u56FE\uFF0C\u8C03\u7528\u72EC\u7ACB\u7EAF\u6587\u751F\u56FE\u63A5\u53E3 (POST /v1/images/generations)");
@@ -99730,7 +99751,7 @@ async function checkForUpdates() {
   const updateStatusElement = document.getElementById("ch-update-status");
   console.log("Checking for updates...");
   try {
-    const remoteManifestUrl = `https://raw.githubusercontent.com/damoshen123/st-chatu8/master/manifest.json?t=${(/* @__PURE__ */ new Date()).getTime()}`;
+    const remoteManifestUrl = `https://raw.githubusercontent.com/ultism/st-chatu8/feat/cg-planner/manifest.json?t=${(/* @__PURE__ */ new Date()).getTime()}`;
     const response = await fetch(remoteManifestUrl, { cache: "no-cache" });
     if (!response.ok) {
       console.error("Failed to fetch remote manifest for update check.");
@@ -104084,6 +104105,7 @@ function initBananaUI(settingsModal) {
   const grokOptionsContainer = document.getElementById("st-chatu8-banana-grok-options");
   const grokRefImageParamSelect = document.getElementById("st-chatu8-banana-grok-ref-image-param");
   const grokEditsFormatSelect = document.getElementById("st-chatu8-banana-grok-edits-format");
+  const grokEditsMultiSelect = document.getElementById("st-chatu8-banana-grok-edits-multi");
   const grokResponseFormatSelect = document.getElementById("st-chatu8-banana-grok-response-format");
   const grokGenerationsEndpointInput = document.getElementById("st-chatu8-banana-grok-generations-endpoint");
   const grokEditsEndpointInput = document.getElementById("st-chatu8-banana-grok-edits-endpoint");
@@ -104534,6 +104556,12 @@ function initBananaUI(settingsModal) {
       saveSettingsDebounced55();
     });
   }
+  if (grokEditsMultiSelect) {
+    grokEditsMultiSelect.addEventListener("change", () => {
+      getBananaSettings().grokEditsMultiImage = grokEditsMultiSelect.value;
+      saveSettingsDebounced55();
+    });
+  }
   if (grokResponseFormatSelect) {
     grokResponseFormatSelect.addEventListener("change", () => {
       getBananaSettings().grokResponseFormat = grokResponseFormatSelect.value;
@@ -104743,6 +104771,9 @@ function initBananaUI(settingsModal) {
   }
   if (grokEditsFormatSelect) {
     grokEditsFormatSelect.value = bananaSettings.grokEditsFormat || "form_data";
+  }
+  if (grokEditsMultiSelect) {
+    grokEditsMultiSelect.value = bananaSettings.grokEditsMultiImage || "image_bracket";
   }
   if (grokResponseFormatSelect) {
     grokResponseFormatSelect.value = bananaSettings.grokResponseFormat || "none";
@@ -121010,7 +121041,7 @@ var currentPreviewTheme2 = {};
 var generationTabs3 = ["sd", "novelai", "comfyui", "runninghub"];
 var MODE_NAV_TABS = ["sd", "novelai", "comfyui", "runninghub", "banana"];
 var VIDEO_NAV_TABS = ["runninghub_video", "comfyui_video", "video_assets", "video_asset_gen"];
-var tabIds = ["main", "sd", "novelai", "comfyui", "comfyui_video", "runninghub", "runninghub_video", "video_assets", "video_asset_gen", "banana", "llm", "vocabulary", "knowledgeBase", "character", "theme", "fab", "image-cache", "regex", "send_data", "about", "log"];
+var tabIds = ["main", "sd", "novelai", "comfyui", "comfyui_video", "runninghub", "runninghub_video", "video_assets", "video_asset_gen", "banana", "cg", "llm", "vocabulary", "knowledgeBase", "character", "theme", "fab", "image-cache", "regex", "send_data", "about", "log"];
 var FAB_ICON_ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
 var FAB_ICON_MAX_FILE_SIZE = 5 * 1024 * 1024;
 var FAB_ICON_MAX_DIMENSION = 512;
@@ -123045,7 +123076,7 @@ function setUpdateStatus(text, cls) {
     el.className = `st-chatu8-update-status ${cls || ""}`.trim();
   }
 }
-var REINSTALL_GIT_URL = "https://github.com/damoshen123/st-chatu8.git";
+var REINSTALL_GIT_URL = "https://github.com/ultism/st-chatu8.git";
 function showReinstallGuide(reason) {
   const existing = document.getElementById("st-chatu8-reinstall-guide");
   if (existing) existing.remove();
@@ -123302,7 +123333,7 @@ async function checkForUpdates2() {
   const updateNotesElement = document.getElementById("ch-update-notes");
   console.log("Checking for updates...", updateNotesElement);
   try {
-    const remoteManifestUrl = `https://raw.githubusercontent.com/damoshen123/st-chatu8/master/manifest.json?t=${(/* @__PURE__ */ new Date()).getTime()}`;
+    const remoteManifestUrl = `https://raw.githubusercontent.com/ultism/st-chatu8/feat/cg-planner/manifest.json?t=${(/* @__PURE__ */ new Date()).getTime()}`;
     const response = await fetch(remoteManifestUrl, { cache: "no-cache" });
     if (!response.ok) {
       console.error("Failed to fetch remote manifest for update check.");
@@ -123360,7 +123391,8 @@ async function main() {
     "styles/click-trigger.css",
     "styles/ai-assistant.css",
     "styles/summary-manager.css",
-    "styles/promptTriggerEditor.css"
+    "styles/promptTriggerEditor.css",
+    "styles/cg-planner.css"
   ];
   cssFiles.forEach(loadCSS);
   const mergedSettings = { ...JSON.parse(JSON.stringify(defaultSettings)), ...extension_settings121[extensionName] };
@@ -123380,6 +123412,38 @@ async function main() {
   installGlobalErrorHandler();
   initImageGenStatsListener();
   await initUI({ check_update });
+  try {
+    const cgMod = await import("./modules/cg-planner.js");
+    if (cgMod && typeof cgMod.initCgPlannerModule === "function") {
+      cgMod.initCgPlannerModule({
+        extensionName,
+        extensionFolderPath,
+        defaultSettings,
+        saveSettingsDebounced: saveSettingsDebounced76,
+        getContext: getContext23,
+        saveChatImage,
+        getChatImage,
+        deleteChatImage,
+        getImageFromTurnData,
+        taskQueue,
+        TaskType,
+        TaskStatus,
+        addLog,
+        openSettingsTab: (tabId = "cg") => {
+          if (typeof window.showChatuSettingsPanel === "function") {
+            window.showChatuSettingsPanel();
+          }
+          setTimeout(() => {
+            const link = document.querySelector(`.st-chatu8-nav-link[data-tab="${tabId}"]`);
+            if (link) link.click();
+            window.stChatu8Cg?.refreshUI?.();
+          }, 80);
+        }
+      });
+    }
+  } catch (cgErr) {
+    console.error("[st-chatu8] Failed to initialize CG planner module:", cgErr);
+  }
   initializeNewlineFixer();
   initializeTTS();
   initializeASR();

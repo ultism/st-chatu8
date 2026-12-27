@@ -1,0 +1,241 @@
+<div id="st-chatu8-cg-settings" class="st-chatu8-cg-settings">
+    <!-- 1. 总开关与触发方式 -->
+    <div class="st-chatu8-settings-section">
+        <h3>CG 规划器 · 基本设置</h3>
+        <div class="st-chatu8-field">
+            <label for="cg-enabled">启用 CG 规划器（独立于插件旧自动模式，同层兼容）</label>
+            <label class="st-chatu8-toggle" for="cg-enabled">
+                <input id="cg-enabled" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-auto-trigger">AI 回复完成后自动规划并生图</label>
+            <label class="st-chatu8-toggle" for="cg-auto-trigger">
+                <input id="cg-auto-trigger" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-show-gallery">显示同层悬浮窗 CG 画廊</label>
+            <label class="st-chatu8-toggle" for="cg-show-gallery">
+                <input id="cg-show-gallery" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-sync-native-media">同时绑定到 ST 原生楼层媒体（不改 mes 正文）</label>
+            <label class="st-chatu8-toggle" for="cg-sync-native-media">
+                <input id="cg-sync-native-media" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-grid-2">
+            <div class="st-chatu8-field">
+                <label for="cg-context-depth">读取正文楼层数（非预设）</label>
+                <input type="number" id="cg-context-depth" class="st-chatu8-text-input" min="1" max="20" value="4" />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-concurrency">多 CG 并发生成数</label>
+                <input type="number" id="cg-concurrency" class="st-chatu8-text-input" min="1" max="4" value="2" />
+            </div>
+        </div>
+        <div class="st-chatu8-grid-2">
+            <div class="st-chatu8-field">
+                <label for="cg-min-count">最少 CG 张数</label>
+                <input type="number" id="cg-min-count" class="st-chatu8-text-input" min="0" max="8" value="0" />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-max-count">最多 CG 张数（Schema 首位 count 上限）</label>
+                <input type="number" id="cg-max-count" class="st-chatu8-text-input" min="1" max="12" value="3" />
+            </div>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-extract-content">优先提取 &lt;content&gt; 正文并剥离 ERA / 变量 / 选项标签</label>
+            <label class="st-chatu8-toggle" for="cg-extract-content">
+                <input id="cg-extract-content" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+    </div>
+
+    <!-- 2. 辅助规划 LLM -->
+    <div class="st-chatu8-settings-section">
+        <h3>辅助规划模型（Function Call / JSON Schema）</h3>
+        <div class="st-chatu8-field">
+            <label for="cg-llm-source">模型来源</label>
+            <select id="cg-llm-source" class="st-chatu8-select">
+                <option value="st_main">跟随 SillyTavern 当前主模型（推荐，不加载预设）</option>
+                <option value="chatu8_profile">复用智绘姬 LLM 配置档案</option>
+                <option value="custom">独立 OpenAI 兼容模型</option>
+            </select>
+        </div>
+        <div id="cg-row-chatu8-profile" class="st-chatu8-field" style="display:none;">
+            <label for="cg-chatu8-profile">选择智绘姬 LLM 档案</label>
+            <select id="cg-chatu8-profile" class="st-chatu8-select"></select>
+        </div>
+        <div id="cg-custom-llm-box" style="display:none;">
+            <div class="st-chatu8-field">
+                <label for="cg-custom-api-url">API 地址（如 http://10.126.126.3:3425/v1）</label>
+                <input type="text" id="cg-custom-api-url" class="st-chatu8-text-input" placeholder="https://.../v1" />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-custom-api-key">API Key</label>
+                <input type="password" id="cg-custom-api-key" class="st-chatu8-text-input" placeholder="sk-..." />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-custom-model">模型 ID</label>
+                <input type="text" id="cg-custom-model" class="st-chatu8-text-input" placeholder="gpustack/deepseek-v4.1-flash-..." />
+            </div>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-output-mode">结构化输出协议</label>
+            <select id="cg-output-mode" class="st-chatu8-select">
+                <option value="function_call">Function Calling（tools + 强制 tool_choice，首位字段 count）</option>
+                <option value="json_schema">Structured Outputs（json_schema，首位字段 count）</option>
+                <option value="auto_fallback">自动模式（Function Call 优先 → 自动降级 JSON Schema / JSON）</option>
+                <option value="json_text">纯 JSON 提示词模式（最大兼容性）</option>
+            </select>
+        </div>
+        <div class="st-chatu8-grid-2">
+            <div class="st-chatu8-field">
+                <label for="cg-planner-max-tokens">最大输出 Tokens</label>
+                <input type="number" id="cg-planner-max-tokens" class="st-chatu8-text-input" min="512" max="32768" value="4096" />
+            </div>
+            <div class="st-chatu8-field">
+                <label for="cg-planner-temp">Temperature</label>
+                <input type="number" id="cg-planner-temp" class="st-chatu8-text-input" min="0" max="2" step="0.1" value="0.4" />
+            </div>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-planner-reasoning">规划模型思考强度覆盖</label>
+            <select id="cg-planner-reasoning" class="st-chatu8-select">
+                <option value="none">不传递 reasoning_effort（推荐，避免长思考拖慢出图）</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+            </select>
+        </div>
+        <div class="st-chatu8-field">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <label for="cg-system-prompt">导演规划师 System Prompt</label>
+                <button type="button" id="cg-btn-reset-prompt" class="st-chatu8-btn-secondary" style="padding:2px 8px; font-size:12px;">恢复默认</button>
+            </div>
+            <textarea id="cg-system-prompt" class="st-chatu8-textarea" rows="7"></textarea>
+        </div>
+    </div>
+
+    <!-- 3. 生图 Edit 接口配置 -->
+    <div class="st-chatu8-settings-section">
+        <h3>Edit 多参考图生图接口</h3>
+        <div class="st-chatu8-field">
+            <label for="cg-use-custom-image">使用独立生图 API（关闭时与「Banana /grok」页共用配置）</label>
+            <label class="st-chatu8-toggle" for="cg-use-custom-image">
+                <input id="cg-use-custom-image" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div id="cg-shared-banana-hint" style="font-size:12px; opacity:0.8; margin-bottom:8px;">
+            当前与「Banana /grok」共用生图配置（会自动启用 OpenAI/Grok 原生 Edit 模式）。修改下方字段将同步保存。
+        </div>
+        <div class="st-chatu8-field">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <label for="cg-image-api-url">生图 API 地址</label>
+                <button type="button" id="cg-btn-copy-st-url" class="st-chatu8-btn-secondary" style="padding:2px 8px; font-size:12px;">同步 ST 当前 Custom URL</button>
+            </div>
+            <input type="text" id="cg-image-api-url" class="st-chatu8-text-input" placeholder="http://10.126.126.3:3425/v1" />
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-image-api-key">生图 API Key</label>
+            <input type="password" id="cg-image-api-key" class="st-chatu8-text-input" placeholder="填写网关 API Key" />
+        </div>
+        <div id="cg-image-config-fields">
+            <div class="st-chatu8-grid-2">
+                <div class="st-chatu8-field">
+                    <label for="cg-image-model">图像 / Edit 模型</label>
+                    <input type="text" id="cg-image-model" class="st-chatu8-text-input" placeholder="gpustack/qwen-image-2.1-turbo-tianshu25" />
+                </div>
+                <div class="st-chatu8-field">
+                    <label for="cg-image-size">默认尺寸</label>
+                    <input type="text" id="cg-image-size" class="st-chatu8-text-input" placeholder="1024x1024" />
+                </div>
+            </div>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-edits-multi-format">/v1/images/edits 多参考图编码方式</label>
+            <select id="cg-edits-multi-format" class="st-chatu8-select">
+                <option value="image_bracket">multipart/form-data · image[]（OpenAI 标准，支持多张）</option>
+                <option value="image_repeat">multipart/form-data · 重复 image 字段</option>
+                <option value="json_array">application/json · image 数组（支持直接传 URL，免 CORS）</option>
+            </select>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-cors-fallback-json">外链参考图遇 CORS 拦截时自动回退 JSON URL 数组</label>
+            <label class="st-chatu8-toggle" for="cg-cors-fallback-json">
+                <input id="cg-cors-fallback-json" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-grid-2">
+            <div class="st-chatu8-field">
+                <label for="cg-max-refs">单张 CG 最大参考图数</label>
+                <input type="number" id="cg-max-refs" class="st-chatu8-text-input" min="1" max="16" value="8" />
+            </div>
+            <div class="st-chatu8-field" style="align-self:end;">
+                <label for="cg-allow-gen-fallback">无参考图时允许回退 /generations</label>
+                <label class="st-chatu8-toggle" for="cg-allow-gen-fallback">
+                    <input id="cg-allow-gen-fallback" type="checkbox" />
+                    <span class="st-chatu8-slider"></span>
+                </label>
+            </div>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-fixed-prefix">固定前缀提示词（可选，如统一画风/质量词）</label>
+            <input type="text" id="cg-fixed-prefix" class="st-chatu8-text-input" placeholder="例如：anime illustration, high quality" />
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-fixed-postfix">固定后缀提示词（可选）</label>
+            <input type="text" id="cg-fixed-postfix" class="st-chatu8-text-input" placeholder="可选后缀" />
+        </div>
+    </div>
+
+    <!-- 4. 角色立绘参考图库 -->
+    <div class="st-chatu8-settings-section">
+        <h3>角色参考图源（有几个匹配传几个）</h3>
+        <div class="st-chatu8-field">
+            <label for="cg-auto-gensokyo">《幻想乡缘起》角色卡自动加载 161 位角色立绘库</label>
+            <label class="st-chatu8-toggle" for="cg-auto-gensokyo">
+                <input id="cg-auto-gensokyo" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-include-banana">同时兼容「角色管理」中的 Banana 角色参考预设</label>
+            <label class="st-chatu8-toggle" for="cg-include-banana">
+                <input id="cg-include-banana" type="checkbox" />
+                <span class="st-chatu8-slider"></span>
+            </label>
+        </div>
+        <div id="cg-ref-stats" style="font-size:12px; margin-bottom:8px; padding:6px 8px; background:rgba(0,0,0,0.18); border-radius:6px;">
+            正在统计参考图库...
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <button type="button" id="cg-btn-load-gensokyo" class="st-chatu8-btn-secondary">一键导入《幻想乡缘起》立绘表</button>
+            <button type="button" id="cg-btn-import-refs-json" class="st-chatu8-btn-secondary">导入自定义 JSON</button>
+            <button type="button" id="cg-btn-export-refs-json" class="st-chatu8-btn-secondary">导出当前映射 JSON</button>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-ref-urls">远程脚本 URL 自动提取（每行一个，自动解析 name/pic 映射）</label>
+            <textarea id="cg-ref-urls" class="st-chatu8-textarea" rows="2" placeholder="https://img.shirasagi-shiori.cc.cd/.../ext.js"></textarea>
+            <button type="button" id="cg-btn-fetch-script-refs" class="st-chatu8-btn-secondary" style="margin-top:6px;">抓取并合并映射</button>
+        </div>
+        <div class="st-chatu8-field">
+            <label for="cg-test-char-input">测试角色名匹配参考图</label>
+            <div style="display:flex; gap:8px;">
+                <input type="text" id="cg-test-char-input" class="st-chatu8-text-input" placeholder="例如：博丽灵梦, 雾雨魔理沙" style="flex:1;" />
+                <button type="button" id="cg-btn-test-ref-match" class="st-chatu8-btn-secondary">测试匹配</button>
+            </div>
+            <div id="cg-test-ref-output" class="cg-ref-preview-list"></div>
+        </div>
+    </div>
+</div>

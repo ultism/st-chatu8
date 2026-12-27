@@ -117,6 +117,14 @@
                 </select>
             </div>
             <div class="st-chatu8-field">
+                <label for="st-chatu8-banana-grok-edits-multi">多参考图上传字段格式</label>
+                <select id="st-chatu8-banana-grok-edits-multi" class="st-chatu8-select">
+                    <option value="image_bracket">multipart image[]（OpenAI 规范多图，推荐）</option>
+                    <option value="image_repeat">multipart 重复 image 字段</option>
+                    <option value="json_array">JSON image 数组（支持直接传 URL）</option>
+                </select>
+            </div>
+            <div class="st-chatu8-field">
                 <label for="st-chatu8-banana-grok-response-format">响应格式参数 (response_format)</label>
                 <select id="st-chatu8-banana-grok-response-format" class="st-chatu8-select">
                     <option value="none">不发送该参数（默认推荐，兼容绝大多数中转站模型）</option>
