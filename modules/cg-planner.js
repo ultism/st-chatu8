@@ -1668,7 +1668,11 @@ export function initCgPlannerModule(bridge) {
         } catch (err) {
             console.error(TAG, "Pipeline failed:", err);
             log(`Pipeline error on floor #${mesId}: ${err.message}`);
-            toastr.error(`CG 规划失败：${err.message}`);
+            const isLikelyUpstreamError = /Bad Gateway|Service Unavailable|503|404|timeout|超时|aborted/i.test(String(err?.message || ""));
+            const hint = isLikelyUpstreamError
+                ? "（辅助规划 LLM 网关异常，尚未调用生图模型；请检查 ST 当前文本模型是否可用，或在「CG 规划」填写备用规划模型）"
+                : "";
+            toastr.error(`CG 规划失败：${err.message}${hint}`, "CG 规划失败", { timeOut: 8000 });
             if (parentTaskId) taskQueue.completeTask(parentTaskId, false);
             return null;
         } finally {
