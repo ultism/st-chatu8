@@ -121237,7 +121237,7 @@ async function loadAllTabsContent(container) {
         }
         return Promise.resolve(aboutContent);
       }
-      return fetch(`${extensionFolderPath}/html/settings/${tabId}.html`).then((res) => {
+      return fetch(`${extensionFolderPath}/html/settings/${tabId}.html?t=${Date.now()}`).then((res) => {
         if (!res.ok) throw new Error(`Failed to fetch ${tabId}.html`);
         return res.text();
       });
@@ -121324,7 +121324,7 @@ async function initUI({ check_update: check_update2 }) {
   link.href = `${extensionFolderPath}/style.css`;
   document.head.appendChild(link);
   try {
-    const response = await fetch(`${extensionFolderPath}/settings.html`);
+    const response = await fetch(`${extensionFolderPath}/settings.html?t=${Date.now()}`);
     if (!response.ok) throw new Error("Failed to fetch settings.html");
     const settingsHtml = await response.text();
     document.body.insertAdjacentHTML("beforeend", settingsHtml);
@@ -123413,7 +123413,7 @@ async function main() {
   initImageGenStatsListener();
   await initUI({ check_update });
   try {
-    const cgMod = await import("./modules/cg-planner.js");
+    const cgMod = await import(`./modules/cg-planner.js?t=${Date.now()}`);
     if (cgMod && typeof cgMod.initCgPlannerModule === "function") {
       cgMod.initCgPlannerModule({
         extensionName,

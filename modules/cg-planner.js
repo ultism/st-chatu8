@@ -30,8 +30,8 @@ const DEFAULT_CG_SETTINGS = {
     customModel: "",
     outputMode: "auto_fallback", // "function_call" | "json_schema" | "auto_fallback" | "json_text"
     plannerTemperature: 0.4,
-    plannerMaxTokens: 4096,
-    plannerReasoningEffort: "none", // "none" (omit) | "low" | "medium" | "high"
+    plannerMaxTokens: 8192,
+    plannerReasoningEffort: "low", // "none" (omit) | "low" | "medium" | "high"
     fallbackModel: "", // Optional secondary planner model when primary returns Bad Gateway/503/timeout
     systemPrompt: "",
     // Image generation overrides (defaults to Banana / Grok settings when blank)
@@ -822,14 +822,20 @@ export function initCgPlannerModule(bridge) {
             { role: "user", content: userPrompt },
         ];
 
-        const attemptOrder =
+        const primaryModelName = String(primaryModel || ctx.getChatCompletionModel?.() || ctx.chatCompletionSettings?.custom_model || "");
+        const isGlmToolChoiceIssue = /glm-?5/i.test(primaryModelName);
+        const baseOrder =
             outputMode === "auto_fallback"
                 ? ["function_call", "json_schema", "json_text"]
                 : outputMode === "json_schema"
                     ? ["json_schema", "function_call", "json_text"]
                     : outputMode === "function_call"
-                        ? ["function_call", "json_schema", "json_text"]
-                        : ["json_text", "json_schema"];
+                    ? ["function_call", "json_schema", "json_text"]
+                    : ["json_text", "json_schema"];
+        // glm-5.x rejects forced tool_choice with Bad Gateway on GPUStack gateways; prefer json_schema first
+        const attemptOrder = isGlmToolChoiceIssue
+            ? ["json_schema", ...baseOrder.filter((m) => m !== "json_schema")]
+            : baseOrder;
 
         let lastError = null;
         const modelQueue = [primaryModel || ""];
@@ -850,7 +856,7 @@ export function initCgPlannerModule(bridge) {
                     if (signal.aborted) controller.abort();
                     else signal.addEventListener("abort", onExternalAbort, { once: true });
                 }
-                timeoutId = setTimeout(() => controller.abort(), 75000);
+                timeoutId = setTimeout(() => controller.abort(), 180000);
                 try {
                     const rawResult = await dispatchPlannerRequest({
                         cfg,
@@ -879,7 +885,7 @@ export function initCgPlannerModule(bridge) {
                     if ((signal && signal.aborted) || (err?.name === "AbortError" && signal?.aborted)) {
                         throw err;
                     }
-                    lastError = err?.name === "AbortError" ? new Error("辅助 LLM 规划请求超时 (75s)") : err;
+                    lastError = err?.name === "AbortError" ? new Error("辅助 LLM 规划请求超时 (180s)") : err;
                     log(`Planner mode ${mode}${modelOverride ? " @ " + modelOverride : ""} failed: ${lastError.message}`);
                 } finally {
                     clearTimeout(timeoutId);
@@ -943,7 +949,9 @@ export function initCgPlannerModule(bridge) {
             if (source === "custom") {
                 requestBody.custom_url = oai.custom_url || "";
                 if (oai.custom_include_headers) requestBody.custom_include_headers = oai.custom_include_headers;
-                if (oai.custom_include_body) requestBody.custom_include_body = oai.custom_include_body;
+                // NOTE: intentionally do NOT forward oai.custom_include_body here.
+                // Users often set `continue_final_message: true` for roleplay prefilling,
+                // which breaks structured JSON-schema / tool-call planner requests.
             } else if (source === "openrouter" || source === "makersuite" || source === "mistralai" || source === "deepseek" || source === "xai") {
                 if (oai.reverse_proxy) requestBody.reverse_proxy = oai.reverse_proxy;
                 if (oai.proxy_password) requestBody.proxy_password = oai.proxy_password;
@@ -999,9 +1007,21 @@ export function initCgPlannerModule(bridge) {
             };
         }
 
-        // Apply reasoning_effort override (default: omit so ST main's "max" won't stall planning)
-        if (cfg.plannerReasoningEffort && cfg.plannerReasoningEffort !== "none") {
-            requestBody.reasoning_effort = cfg.plannerReasoningEffort;
+        // Apply reasoning_effort override.
+        // Reasoning models (glm-5.x / deepseek etc.) default to heavy thinking when omitted,
+        // frequently exceeding the gateway timeout; default to "low" for them even if legacy saved setting is "none".
+        let effort = cfg.plannerReasoningEffort || "";
+        const targetModelName = String(requestBody.model || "").toLowerCase();
+        if ((!effort || effort === "none") && /glm-?5|deepseek|reasoner|thinking|qwen3/i.test(targetModelName)) {
+            effort = "low";
+        }
+        if (effort && effort !== "none") {
+            requestBody.reasoning_effort = effort;
+        }
+        // Reasoning models may spend most of max_tokens on hidden reasoning before emitting JSON.
+        // Ensure enough token budget for GLM / DeepSeek style thinking models.
+        if (/glm-?5|deepseek|reasoner|thinking|qwen3/i.test(targetModelName)) {
+            requestBody.max_tokens = Math.max(Number(requestBody.max_tokens) || 4096, 8192);
         }
 
         // Attach structured output constraints
@@ -1516,6 +1536,9 @@ export function initCgPlannerModule(bridge) {
             const availableNames = Object.keys(refMap);
             const maxCount = Math.max(1, Number(cfg.maxCount) || 3);
             const systemPrompt = (cfg.systemPrompt || "").trim() || DEFAULT_PLANNER_SYSTEM_PROMPT;
+            const plannerSystemPrompt = /不要长篇思考|避免冗长思考|简洁高效/.test(systemPrompt)
+                ? systemPrompt
+                : `${systemPrompt}\n\n请直接输出 JSON 规划结果，避免冗长思考，尽快完成。`;
 
             const formatCharWithSlug = (name) => {
                 const slugs = extractUrlSlugAliases(refMap[name]);
@@ -1561,7 +1584,7 @@ export function initCgPlannerModule(bridge) {
                 `【本段剧情相关参考角色（从 ${availableNames.length} 位立绘库中筛选）】\n${rosterPreview}`,
                 hintBlock ? `【当前楼层标签线索】\n${hintBlock}` : "",
                 `【当前目标楼层】第 ${mesId} 楼（角色卡：${characterInfo.name || "未知"}）`,
-                `【最近正文剧情上下文】\n${story.combinedBody.slice(-8000)}`,
+                `【最近正文剧情上下文】\n${story.combinedBody.slice(-2500)}`,
                 `请规划本楼层 CG（允许范围 ${cfg.minCount} ~ ${maxCount} 张），调用 submit_cg_plan 返回，确保第一个字段为 count，且 cgs 长度与 count 严格一致。`,
             ]
                 .filter(Boolean)
@@ -1576,7 +1599,7 @@ export function initCgPlannerModule(bridge) {
                         ? cfg.customModel || ""
                         : cfg.chatu8ProfileName || "默认";
             const planResp = await callAuxiliaryPlannerLLM({
-                systemPrompt,
+                systemPrompt: plannerSystemPrompt,
                 userPrompt,
                 maxCount,
                 outputMode: cfg.outputMode || "auto_fallback",
