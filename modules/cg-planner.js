@@ -1089,11 +1089,21 @@ export function initCgPlannerModule(bridge) {
         const cfg = ensureSettings();
         const root = getRootSettings();
         const banana = root.banana || {};
+        const ctx = getContext();
         const useCustom = Boolean(cfg.useCustomImageConfig);
+        const placeholderUrls = new Set(["", "http://localhost:8008", "https://localhost:8008", "http://localhost:7860", "http://localhost:8188"]);
+        const placeholderModels = new Set(["", "gemini-2.5-flash-image"]);
+        const stCustomUrl = String(ctx.chatCompletionSettings?.custom_url || cfg.imageApiUrl || "").trim();
+        let apiUrl = useCustom && cfg.imageApiUrl ? cfg.imageApiUrl : banana.apiUrl || cfg.imageApiUrl || "";
+        apiUrl = String(apiUrl || "").trim();
+        if (placeholderUrls.has(apiUrl)) apiUrl = stCustomUrl;
+        let model = useCustom && cfg.imageModel ? cfg.imageModel : banana.editModel || banana.model || cfg.imageModel || "";
+        model = String(model || "").trim();
+        if (placeholderModels.has(model)) model = "gpustack/qwen-image-2.1-turbo-tianshu25";
         return {
-            apiUrl: (useCustom && cfg.imageApiUrl ? cfg.imageApiUrl : banana.apiUrl || "").trim(),
+            apiUrl,
             apiKey: (useCustom && cfg.imageApiKey ? cfg.imageApiKey : banana.apiKey || "").trim(),
-            model: (useCustom && cfg.imageModel ? cfg.imageModel : banana.editModel || banana.model || "").trim(),
+            model,
             size: (useCustom && cfg.imageSize ? cfg.imageSize : cfg.imageSize || banana.imageSize || "1024x1024").trim(),
             grokRefImageParam: banana.grokRefImageParam || "auto",
             grokResponseFormat: banana.grokResponseFormat || "none",
@@ -2225,13 +2235,18 @@ export function initCgPlannerModule(bridge) {
         setVal("cg-fallback-model", cfg.fallbackModel || "");
         setVal("cg-system-prompt", cfg.systemPrompt || DEFAULT_PLANNER_SYSTEM_PROMPT);
 
-        // Sync image config fields
+        // Sync image config fields (ignore factory placeholder values from old Banana defaults)
+        const stCustomUrl = String(getContext().chatCompletionSettings?.custom_url || "").trim();
+        const bananaUrl = String(banana.apiUrl || "").trim();
+        const effectiveUrl = cfg.imageApiUrl || (!/localhost:(8008|7860|8188)/i.test(bananaUrl) ? bananaUrl : "") || stCustomUrl;
+        const bananaModel = String(banana.editModel || banana.model || "").trim();
+        const effectiveModel = cfg.imageModel || (bananaModel && bananaModel !== "gemini-2.5-flash-image" ? bananaModel : "gpustack/qwen-image-2.1-turbo-tianshu25");
         setVal("cg-use-local-proxy", cfg.useLocalProxy);
         setVal("cg-use-st-key-for-image", cfg.useStKeyForImage);
         setVal("cg-use-custom-image", cfg.useCustomImageConfig);
-        setVal("cg-image-api-url", cfg.imageApiUrl || banana.apiUrl || getContext().chatCompletionSettings?.custom_url || "");
-        setVal("cg-image-api-key", cfg.imageApiKey || banana.apiKey || "");
-        setVal("cg-image-model", cfg.imageModel || banana.editModel || banana.model || "gpustack/qwen-image-2.1-turbo-tianshu25");
+        setVal("cg-image-api-url", effectiveUrl);
+        setVal("cg-image-api-key", cfg.imageApiKey || (banana.apiKey && banana.apiKey !== "123456" ? banana.apiKey : ""));
+        setVal("cg-image-model", effectiveModel);
         setVal("cg-image-size", cfg.imageSize || banana.imageSize || "1024x1024");
         setVal("cg-edits-multi-format", cfg.editsMultiFormat);
         setVal("cg-cors-fallback-json", cfg.editsCorsFallbackToJson);
