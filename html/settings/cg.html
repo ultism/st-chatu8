@@ -117,6 +117,10 @@
             </select>
         </div>
         <div class="st-chatu8-field">
+            <label for="cg-fallback-model">备用规划模型 ID（可选；主模型报 Bad Gateway / 503 时自动切换）</label>
+            <input type="text" id="cg-fallback-model" class="st-chatu8-text-input" placeholder="例如：gpustack/deepseek-v4.1-flash-1214-rco82-vllm" />
+        </div>
+        <div class="st-chatu8-field">
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <label for="cg-system-prompt">导演规划师 System Prompt</label>
                 <button type="button" id="cg-btn-reset-prompt" class="st-chatu8-btn-secondary" style="padding:2px 8px; font-size:12px;">恢复默认</button>

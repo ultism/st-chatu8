@@ -28,10 +28,11 @@ const DEFAULT_CG_SETTINGS = {
     customApiUrl: "",
     customApiKey: "",
     customModel: "",
-    outputMode: "function_call", // "function_call" | "json_schema" | "auto_fallback"
+    outputMode: "auto_fallback", // "function_call" | "json_schema" | "auto_fallback" | "json_text"
     plannerTemperature: 0.4,
     plannerMaxTokens: 4096,
     plannerReasoningEffort: "none", // "none" (omit) | "low" | "medium" | "high"
+    fallbackModel: "", // Optional secondary planner model when primary returns Bad Gateway/503/timeout
     systemPrompt: "",
     // Image generation overrides (defaults to Banana / Grok settings when blank)
     useLocalProxy: true,
@@ -790,7 +791,27 @@ export function initCgPlannerModule(bridge) {
 
     // ==================== Auxiliary LLM Planner ====================
 
-    async function callAuxiliaryPlannerLLM({ systemPrompt, userPrompt, maxCount, outputMode, signal }) {
+    function parseXmlToolCall(text) {
+        if (!text || typeof text !== "string") return null;
+        if (!/<tool_call/i.test(text) && !/<arg_key>/i.test(text)) return null;
+        const obj = {};
+        const re = /<arg_key>([\s\S]*?)<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            const key = (m[1] || "").trim();
+            const rawVal = (m[2] || "").trim();
+            if (!key) continue;
+            try {
+                obj[key] = JSON.parse(rawVal);
+            } catch (_) {
+                obj[key] = rawVal;
+            }
+        }
+        if ("count" in obj || "cgs" in obj || "images" in obj) return obj;
+        return null;
+    }
+
+    async function callAuxiliaryPlannerLLM({ systemPrompt, userPrompt, maxCount, outputMode, signal, primaryModel }) {
         const cfg = ensureSettings();
         const ctx = getContext();
         const schema = buildCgPlanSchema(maxCount);
@@ -805,41 +826,71 @@ export function initCgPlannerModule(bridge) {
             outputMode === "auto_fallback"
                 ? ["function_call", "json_schema", "json_text"]
                 : outputMode === "json_schema"
-                    ? ["json_schema", "json_text"]
+                    ? ["json_schema", "function_call", "json_text"]
                     : outputMode === "function_call"
-                        ? ["function_call", "json_text"]
-                        : ["json_text"];
+                        ? ["function_call", "json_schema", "json_text"]
+                        : ["json_text", "json_schema"];
 
         let lastError = null;
-        for (const mode of attemptOrder) {
-            try {
-                const rawResult = await dispatchPlannerRequest({
-                    cfg,
-                    ctx,
-                    messages,
-                    schema,
-                    tool,
-                    mode,
-                    signal,
-                });
-                const parsedJson =
-                    rawResult.parsedObject ||
-                    extractJsonFromText(rawResult.text || "");
-                if (parsedJson) {
-                    return { raw: parsedJson, modeUsed: mode, rawText: rawResult.text || JSON.stringify(parsedJson) };
+        const modelQueue = [primaryModel || ""];
+        const fb = String(cfg.fallbackModel || "").trim();
+        if (fb && fb !== primaryModel) modelQueue.push(fb);
+
+        for (let modelIdx = 0; modelIdx < modelQueue.length; modelIdx++) {
+            const modelOverride = modelQueue[modelIdx] || "";
+            if (modelIdx > 0) {
+                log(`Primary planner model failed (${lastError?.message || "unknown"}); retrying with fallbackModel="${modelOverride}"...`);
+            }
+            const modesForModel = modelIdx > 0 ? ["json_schema", "function_call", "json_text"] : attemptOrder;
+            for (const mode of modesForModel) {
+                const controller = new AbortController();
+                let timeoutId = null;
+                const onExternalAbort = () => controller.abort();
+                if (signal) {
+                    if (signal.aborted) controller.abort();
+                    else signal.addEventListener("abort", onExternalAbort, { once: true });
                 }
-                lastError = new Error(`模式 ${mode} 未返回有效 JSON 结构`);
-                log(`Planner mode ${mode} returned unparseable payload, trying fallback...`);
-            } catch (err) {
-                if (err?.name === "AbortError") throw err;
-                lastError = err;
-                log(`Planner mode ${mode} failed: ${err.message}`);
+                timeoutId = setTimeout(() => controller.abort(), 75000);
+                try {
+                    const rawResult = await dispatchPlannerRequest({
+                        cfg,
+                        ctx,
+                        messages,
+                        schema,
+                        tool,
+                        mode,
+                        modelOverride,
+                        signal: controller.signal,
+                    });
+                    const parsedJson =
+                        rawResult.parsedObject ||
+                        parseXmlToolCall(rawResult.text || "") ||
+                        extractJsonFromText(rawResult.text || "");
+                    if (parsedJson) {
+                        return {
+                            raw: parsedJson,
+                            modeUsed: modelOverride && modelIdx > 0 ? `${mode} (fallback:${modelOverride})` : mode,
+                            rawText: rawResult.text || JSON.stringify(parsedJson),
+                        };
+                    }
+                    lastError = new Error(`模式 ${mode} 未返回有效 JSON 结构`);
+                    log(`Planner mode ${mode}${modelOverride ? " @ " + modelOverride : ""} returned unparseable payload, trying fallback...`);
+                } catch (err) {
+                    if ((signal && signal.aborted) || (err?.name === "AbortError" && signal?.aborted)) {
+                        throw err;
+                    }
+                    lastError = err?.name === "AbortError" ? new Error("辅助 LLM 规划请求超时 (75s)") : err;
+                    log(`Planner mode ${mode}${modelOverride ? " @ " + modelOverride : ""} failed: ${lastError.message}`);
+                } finally {
+                    clearTimeout(timeoutId);
+                    if (signal) signal.removeEventListener("abort", onExternalAbort);
+                }
             }
         }
         throw lastError || new Error("辅助 LLM 规划请求失败");
     }
 
-    async function dispatchPlannerRequest({ cfg, ctx, messages, schema, tool, mode, signal }) {
+    async function dispatchPlannerRequest({ cfg, ctx, messages, schema, tool, mode, modelOverride = "", signal }) {
         const useStProxy = cfg.llmSource === "st_main" || cfg.llmSource === "chatu8_profile";
         const root = getRootSettings();
         const oai = ctx.chatCompletionSettings || {};
@@ -871,6 +922,7 @@ export function initCgPlannerModule(bridge) {
         if (cfg.llmSource === "st_main") {
             const source = oai.chat_completion_source || "custom";
             const model =
+                modelOverride ||
                 ctx.getChatCompletionModel?.() ||
                 oai.custom_model ||
                 oai.openai_model ||
@@ -929,7 +981,7 @@ export function initCgPlannerModule(bridge) {
         } else {
             // Custom independent OpenAI-compatible config
             const baseUrl = (cfg.customApiUrl || "").trim().replace(/\/+$/, "");
-            const model = (cfg.customModel || "").trim();
+            const model = modelOverride || (cfg.customModel || "").trim();
             if (!baseUrl || !model) {
                 throw new Error("独立辅助模型未填写 API 地址或模型名称");
             }
@@ -1022,6 +1074,11 @@ export function initCgPlannerModule(bridge) {
         const textContent = Array.isArray(msg.content)
             ? msg.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n")
             : String(msg.content || "");
+
+        const xmlParsed = parseXmlToolCall(textContent);
+        if (xmlParsed) {
+            return { parsedObject: xmlParsed, text: textContent };
+        }
 
         return { parsedObject: null, text: textContent };
     }
@@ -1456,10 +1513,26 @@ export function initCgPlannerModule(bridge) {
                 return shortSlug ? `${name}(${shortSlug})` : name;
             };
 
+            // Only send story-relevant character names to keep planner prompts compact & fast
+            const lowerStoryText = `${story.combinedBody}\n${story.targetBody}`.toLowerCase();
+            const hintCharSet = new Set(
+                story.hints.characters.map((h) => String(h || "").toLowerCase())
+            );
+            const matchedNames = availableNames.filter((n) => {
+                if (lowerStoryText.includes(n.toLowerCase())) return true;
+                const slugs = extractUrlSlugAliases(refMap[n]);
+                if (slugs.some((s) => s.length >= 2 && (lowerStoryText.includes(s) || hintCharSet.has(s)))) return true;
+                const canonical = slugToName.get(n.toLowerCase());
+                if (canonical && hintCharSet.has(String(canonical).toLowerCase())) return true;
+                return false;
+            });
+
             const rosterPreview =
-                availableNames.length > 0
-                    ? availableNames.slice(0, 220).map(formatCharWithSlug).join("、")
-                    : "（暂无预置参考角色表，可直接填写剧情角色原名）";
+                matchedNames.length > 0
+                    ? matchedNames.slice(0, 24).map(formatCharWithSlug).join("、")
+                    : availableNames.length > 0
+                        ? "（本次正文未直接命中预置立绘表；请在 characters 中填写正文或立绘标签里实际出现的角色名）"
+                        : "（暂无预置参考角色表，可直接填写剧情角色原名）";
 
             const resolvedHintChars = story.hints.characters.map((h) => {
                 const canonical = slugToName.get(String(h || "").toLowerCase());
@@ -1475,10 +1548,10 @@ export function initCgPlannerModule(bridge) {
                 .join("\n");
 
             const userPrompt = [
-                `【可用参考角色列表（共 ${availableNames.length} 位）】\n${rosterPreview}`,
+                `【本段剧情相关参考角色（从 ${availableNames.length} 位立绘库中筛选）】\n${rosterPreview}`,
                 hintBlock ? `【当前楼层标签线索】\n${hintBlock}` : "",
                 `【当前目标楼层】第 ${mesId} 楼（角色卡：${characterInfo.name || "未知"}）`,
-                `【最近正文剧情上下文】\n${story.combinedBody}`,
+                `【最近正文剧情上下文】\n${story.combinedBody.slice(-8000)}`,
                 `请规划本楼层 CG（允许范围 ${cfg.minCount} ~ ${maxCount} 张），调用 submit_cg_plan 返回，确保第一个字段为 count，且 cgs 长度与 count 严格一致。`,
             ]
                 .filter(Boolean)
@@ -1486,11 +1559,18 @@ export function initCgPlannerModule(bridge) {
 
             // Step 3: Request plan from auxiliary LLM
             log(`Requesting CG plan for floor #${mesId} (swipe ${swipeId}) via ${cfg.llmSource} [${cfg.outputMode}]...`);
+            const primaryModel =
+                cfg.llmSource === "st_main"
+                    ? ctx.getChatCompletionModel?.() || ctx.chatCompletionSettings?.custom_model || ""
+                    : cfg.llmSource === "custom"
+                        ? cfg.customModel || ""
+                        : cfg.chatu8ProfileName || "默认";
             const planResp = await callAuxiliaryPlannerLLM({
                 systemPrompt,
                 userPrompt,
                 maxCount,
-                outputMode: cfg.outputMode || "function_call",
+                outputMode: cfg.outputMode || "auto_fallback",
+                primaryModel,
                 signal: abortController.signal,
             });
 
@@ -2138,6 +2218,7 @@ export function initCgPlannerModule(bridge) {
         setVal("cg-planner-temp", cfg.plannerTemperature);
         setVal("cg-planner-max-tokens", cfg.plannerMaxTokens);
         setVal("cg-planner-reasoning", cfg.plannerReasoningEffort);
+        setVal("cg-fallback-model", cfg.fallbackModel || "");
         setVal("cg-system-prompt", cfg.systemPrompt || DEFAULT_PLANNER_SYSTEM_PROMPT);
 
         // Sync image config fields
@@ -2253,6 +2334,7 @@ export function initCgPlannerModule(bridge) {
             cfg.plannerTemperature = getNum("cg-planner-temp", 0.4);
             cfg.plannerMaxTokens = Math.max(512, Math.min(32768, getNum("cg-planner-max-tokens", 4096)));
             cfg.plannerReasoningEffort = getStr("cg-planner-reasoning") || "none";
+            cfg.fallbackModel = getStr("cg-fallback-model");
             cfg.systemPrompt = tab.querySelector("#cg-system-prompt")?.value || "";
 
             cfg.useLocalProxy = getBool("cg-use-local-proxy");
